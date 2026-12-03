@@ -13,6 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "data_preprocessing"
 CHROMA_PATH = DATA_DIR / "chromaDB" / "indian_laws_chromadb"
 EMBEDDING_MODEL = "BAAI/bge-base-en-v1.5"
+RETRIEVAL_TOP_K = 15
 INSUFFICIENT_EVIDENCE = "The provided evidence is insufficient to answer this question."
 
 
@@ -114,7 +115,7 @@ def _run_normal_rag(question: str, context: DatasetContext) -> dict[str, Any]:
     from src.rag_pipeline import answer_question_with_rag
 
     captured = _CaptureCollection(context.collection)
-    result = answer_question_with_rag(question, captured, top_k=5)
+    result = answer_question_with_rag(question, captured, top_k=RETRIEVAL_TOP_K)
     query_result = captured.last_query or {}
     metadatas = (query_result.get("metadatas") or [[]])[0] or []
     ids = (query_result.get("ids") or [[]])[0] or []
@@ -161,7 +162,7 @@ def _run_retrieval_optimized(question: str, context: DatasetContext) -> dict[str
         )
     hits = retriever.retrieve(
         query=question,
-        top_k=5,
+        top_k=RETRIEVAL_TOP_K,
         candidate_pool_size=40,
         mode="hybrid",
         use_reranker=True,
@@ -222,7 +223,7 @@ def _run_augmentation(question: str, context: DatasetContext) -> dict[str, Any]:
     result = augment.answer_question_with_rag(
         question,
         context.collection,
-        top_k=5,
+        top_k=RETRIEVAL_TOP_K,
         generator=tracked_generator,
     )
     if generation_errors:
@@ -234,10 +235,10 @@ def _run_augmentation(question: str, context: DatasetContext) -> dict[str, Any]:
 
 
 def _run_generation_optimized(question: str, context: DatasetContext) -> dict[str, Any]:
-    from RAG_pipeline_optimization.generation.generate import answer_question_with_rag
+    from RAG_pipeline_optimization.Generation.generate import answer_question_with_rag
 
     return answer_question_with_rag(
-        question, context.collection, top_k=5, stream=False
+        question, context.collection, top_k=RETRIEVAL_TOP_K, stream=False
     )
 
 
