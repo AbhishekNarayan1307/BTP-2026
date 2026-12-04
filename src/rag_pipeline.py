@@ -91,7 +91,7 @@ ANSWER:"""
 # 4. RAG MODE - ANSWER USING RETRIEVED DOCUMENTS
 # --------------------------------------------------
 
-def answer_question_with_rag(question, collection, top_k=5):
+def answer_question_with_rag(question, collection, top_k=15):
 
     # Import retrieval functionality only when RAG is selected.
     from data_preprocessing.query import retrieve_documents
@@ -267,7 +267,7 @@ def main():
         result = answer_question_with_rag(
             question,
             collection,
-            top_k=5
+            top_k=15
         )
 
     else:

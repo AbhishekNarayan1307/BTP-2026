@@ -464,7 +464,7 @@ def generate_stream(question, retrieved_documents):
 def answer_question_with_rag(
     question,
     collection,
-    top_k=5,
+    top_k=15,
     stream=False
 ):
 
@@ -714,7 +714,7 @@ def main():
         result = answer_question_with_rag(
             question,
             collection,
-            top_k=5,
+            top_k=15,
             stream=(stream_choice == "y")
         )
 

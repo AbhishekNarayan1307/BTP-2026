@@ -58,7 +58,7 @@ ece_collection = _load_existing_collection("research_papers")
 # DOCUMENT RETRIEVAL
 # ============================================================
 
-def retrieve_documents(collection, question, top_k=5):
+def retrieve_documents(collection, question, top_k=15):
     """
     Retrieve relevant document chunks from ChromaDB.
 

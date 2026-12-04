@@ -51,7 +51,7 @@ def main() -> None:
     hits = retriever.retrieve(
         query=raw,
         top_k=top_k,
-        candidate_pool_size=40,
+        candidate_pool_size=4 0,
         mode="hybrid",
         use_reranker=True,
     )

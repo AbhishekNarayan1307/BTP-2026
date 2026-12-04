@@ -35,8 +35,8 @@ class AugmentationConfig:
     context_filtering: bool = True
     context_compression: bool = True
     generated_query_count: int = 3
-    retrieval_top_k: int = 5
-    final_context_passages: int = 5
+    retrieval_top_k: int = 15
+    final_context_passages: int = 15
     # Chroma cosine distance is generally in [0, 2]. Set None to disable.
     max_distance: float | None = 0.95
 
@@ -178,7 +178,7 @@ def _metadata_fields(metadata: dict[str, Any] | None) -> dict[str, Any]:
 def retrieve_documents(
     collection: Any,
     query: str,
-    top_k: int = 5,
+    top_k: int = 15,
     *,
     query_embedding: list[float] | None = None,
 ) -> list[dict[str, Any]]:
