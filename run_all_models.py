@@ -263,7 +263,7 @@ def _run_augmentation(question: str, context: DatasetContext) -> dict[str, Any]:
 
 
 def _run_generation_optimized(question: str, context: DatasetContext) -> dict[str, Any]:
-    from RAG_pipeline_optimization.generation.generate import answer_question_with_rag
+    from RAG_pipeline_optimization.Generation.generate import answer_question_with_rag
 
     return answer_question_with_rag(
         question, context.collection, top_k=RETRIEVAL_TOP_K, stream=False
