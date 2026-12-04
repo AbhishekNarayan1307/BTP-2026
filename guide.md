@@ -50,7 +50,7 @@ If ChromaDB reports an architecture or wheel error, confirm the activated interp
    ollama list
    ```
 
-   Confirm the list includes `llama3.2:3b`. Ollama normally runs in the background after installation. If it is not running, start it in a separate PowerShell window with `ollama serve` and leave that window open. The app connects to Ollama at `http://localhost:11434/v1` using the OpenAI-compatible SDK and model name `llama3.2`.
+   Confirm the list includes `llama3.2:3b`. Ollama normally runs in the background after installation. If it is not running, start it in a separate PowerShell window with `ollama serve` and leave that window open. The app connects to Ollama at `http://localhost:11434/v1` using the OpenAI-compatible SDK and model name `llama3.2:3b`.
 
 Inference runs locally and does not incur API usage charges. The first pull downloads the model to the computer.
 
@@ -82,7 +82,7 @@ Open the homepage at [http://127.0.0.1:8000](http://127.0.0.1:8000). FastAPI's i
 
 The backend initializes shared resources when the application starts:
 
-- The Ollama client and availability of `llama3.2`.
+- The Ollama client and availability of `llama3.2:3b`.
 - The BGE embedding function `BAAI/bge-base-en-v1.5` and the existing Legal (`indian_statutory_acts`) and ECE (`research_papers`) ChromaDB collections.
 - The CrossEncoder reranker `cross-encoder/ms-marco-MiniLM-L-6-v2`, the Legal and ECE hybrid retrievers and BM25 indexes, and the generation prompts.
 
@@ -102,7 +102,7 @@ The website works locally because the browser and backend can both reach Ollama 
 | 4 | Augmentation-Optimized RAG | Query expansion, multi-query, HyDE retrieval, context filtering, deduplication, and compression. |
 | 5 | Generation-Optimized RAG | Standard Chroma retrieval, evidence-grounded generation, claim-level verification, heuristic support score, and abstention. |
 
-All five configurations use the local `llama3.2` model. Their separate prompts, retrieval methods, response parsing, and evaluation logic are preserved. The runner does not pass reference answers, gold evidence, or annotation labels to any model. Model 5's support score is heuristic, not a calibrated probability.
+All five configurations use the local `llama3.2:3b` model. Their separate prompts, retrieval methods, response parsing, and evaluation logic are preserved. The runner does not pass reference answers, gold evidence, or annotation labels to any model. Model 5's support score is heuristic, not a calibrated probability.
 
 ## Data and ChromaDB
 

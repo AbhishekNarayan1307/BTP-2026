@@ -80,6 +80,9 @@ def retrieve_documents(collection, question, top_k=15):
         - distance
     """
 
+    if not question or not str(question).strip() or top_k is None or top_k <= 0:
+        return []
+
     collection_count = collection.count()
 
     if collection_count == 0:
@@ -97,14 +100,19 @@ def retrieve_documents(collection, question, top_k=15):
 
     retrieved_documents = []
 
-    documents = results["documents"][0]
-    metadatas = results["metadatas"][0]
-    distances = results["distances"][0]
-    ids = results.get("ids", [[]])[0]
+    if not isinstance(results, dict):
+        return []
+    documents = (results.get("documents") or [[]])[0] or []
+    metadatas = (results.get("metadatas") or [[]])[0] or []
+    distances = (results.get("distances") or [[]])[0] or []
+    ids = (results.get("ids") or [[]])[0] or []
 
-    for index, (document, metadata, distance) in enumerate(zip(
-        documents, metadatas, distances
-    )):
+    for index, document in enumerate(documents):
+
+        if not isinstance(document, str) or not document.strip():
+            continue
+        metadata = metadatas[index] if index < len(metadatas) else {}
+        distance = distances[index] if index < len(distances) else None
 
         metadata = metadata or {}
         chunk_id = ids[index] if index < len(ids) else "Unknown"

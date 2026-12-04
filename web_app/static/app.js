@@ -90,7 +90,13 @@ function renderResult(data, persist = true) {
     const meta = textElement("div", "model-meta");
     meta.append(textElement("span", "pill", `${Number(result.execution_seconds).toFixed(2)} s`));
     if (result.retrieval_count !== null && result.retrieval_count !== undefined) {
-      meta.append(textElement("span", "pill", `${result.retrieval_count} retrieved sources`));
+      meta.append(textElement("span", "pill", `${result.retrieval_count} chunks retrieved`));
+    }
+    if (result.candidate_count !== null && result.candidate_count !== undefined && result.candidate_count !== result.retrieval_count) {
+      meta.append(textElement("span", "pill", `${result.candidate_count} candidates`));
+    }
+    if (result.context_count !== null && result.context_count !== undefined) {
+      meta.append(textElement("span", "pill", `${result.context_count} chunks sent to model`));
     }
     if (result.verification_score !== null && result.verification_score !== undefined) {
       meta.append(textElement("span", "pill", `Support score: ${Number(result.verification_score).toFixed(2)}`));

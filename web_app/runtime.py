@@ -134,7 +134,7 @@ class EvaluationRuntime:
                     self._count(f"bm25_index:{domain}")
                 # Import Model 5's prompt definitions once so they are reused
                 # across all subsequent requests.
-                from RAG_pipeline_optimization.Generation import generate
+                from RAG_pipeline_optimization.generation import generate
 
                 self._count("generation_pipeline")
             except Exception as exc:
@@ -208,6 +208,8 @@ class EvaluationRuntime:
                     "answer": result.answer,
                     "sources": result.sources,
                     "retrieval_count": result.retrieval_count,
+                    "candidate_count": result.candidate_count,
+                    "context_count": result.context_count,
                     "execution_seconds": result.elapsed_seconds,
                     "verification_score": result.confidence,
                     "abstained": result.abstained,

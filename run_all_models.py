@@ -39,6 +39,8 @@ class ModelResult:
     answer: str = ""
     sources: list[dict[str, Any]] = field(default_factory=list)
     retrieval_count: int | None = None
+    candidate_count: int | None = None
+    context_count: int | None = None
     confidence: float | None = None
     abstained: bool | None = None
     verification: Any = None
@@ -145,6 +147,7 @@ def _run_normal_rag(question: str, context: DatasetContext) -> dict[str, Any]:
 def _run_retrieval_optimized(question: str, context: DatasetContext) -> dict[str, Any]:
     from RAG_pipeline_optimization.retrieval.retrieve import HybridRetriever
     from src.rag_pipeline import build_rag_prompt, generate_ollama_response
+    from src.context_budget import select_documents_for_prompt
 
     retriever = context.hybrid_retriever
     if retriever is None:
@@ -186,14 +189,32 @@ def _run_retrieval_optimized(question: str, context: DatasetContext) -> dict[str
         )
 
     if not documents:
-        return {"question": question, "answer": INSUFFICIENT_EVIDENCE, "sources": []}
+        return {
+            "question": question,
+            "answer": INSUFFICIENT_EVIDENCE,
+            "sources": [],
+            "retrieved_chunk_count": 0,
+            "candidate_chunk_count": getattr(retriever, "last_retrieval_stats", {}).get("rerank_input_count"),
+            "context_chunk_count": 0,
+        }
 
+    retrieved_count = len(documents)
+    documents = select_documents_for_prompt(question, documents, build_rag_prompt)
+    if not documents:
+        return {
+            "question": question,
+            "answer": INSUFFICIENT_EVIDENCE,
+            "sources": [],
+            "retrieved_chunk_count": retrieved_count,
+            "candidate_chunk_count": getattr(retriever, "last_retrieval_stats", {}).get("rerank_input_count"),
+            "context_chunk_count": 0,
+        }
     prompt = build_rag_prompt(question, documents)
     system_prompt = """You are a precise, evidence-based question-answering system.
 
 Your responsibility is to answer questions strictly using the evidence supplied by the user.
 Never introduce external knowledge or unsupported assumptions."""
-    answer = generate_ollama_response(system_prompt, prompt)
+    answer = generate_ollama_response(system_prompt, prompt, max_tokens=1024)
     sources = [
         {
             "source": doc["source"],
@@ -206,7 +227,14 @@ Never introduce external knowledge or unsupported assumptions."""
         }
         for doc in documents
     ]
-    return {"question": question, "answer": answer, "sources": sources}
+    return {
+        "question": question,
+        "answer": answer,
+        "sources": sources,
+        "retrieved_chunk_count": retrieved_count,
+        "candidate_chunk_count": getattr(retriever, "last_retrieval_stats", {}).get("rerank_input_count"),
+        "context_chunk_count": len(documents),
+    }
 
 
 def _run_augmentation(question: str, context: DatasetContext) -> dict[str, Any]:
@@ -235,7 +263,7 @@ def _run_augmentation(question: str, context: DatasetContext) -> dict[str, Any]:
 
 
 def _run_generation_optimized(question: str, context: DatasetContext) -> dict[str, Any]:
-    from RAG_pipeline_optimization.Generation.generate import answer_question_with_rag
+    from RAG_pipeline_optimization.generation.generate import answer_question_with_rag
 
     return answer_question_with_rag(
         question, context.collection, top_k=RETRIEVAL_TOP_K, stream=False
@@ -290,8 +318,16 @@ def run_models(
                     elapsed_seconds=time.perf_counter() - started,
                     answer=answer,
                     sources=value.get("sources") or [],
-                    retrieval_count=(
-                        len(value.get("sources") or []) if needs_dataset else None
+                    retrieval_count=value.get(
+                        "retrieved_chunk_count",
+                        len(value.get("sources") or []) if needs_dataset else None,
+                    ),
+                    candidate_count=value.get(
+                        "candidate_chunk_count", value.get("retrieved_chunk_count")
+                    ),
+                    context_count=value.get(
+                        "context_chunk_count",
+                        len(value.get("sources") or []) if needs_dataset else None,
                     ),
                     confidence=value.get("confidence"),
                     abstained=value.get("abstained"),
@@ -317,6 +353,13 @@ def _print_model_result(result: ModelResult) -> None:
     if result.status == "Success":
         print("Answer:")
         print(result.answer)
+        if result.retrieval_count is not None:
+            detail = f"\nRetrieved chunks: {result.retrieval_count}"
+            if result.candidate_count is not None:
+                detail += f" | Candidate pool: {result.candidate_count}"
+            if result.context_count is not None:
+                detail += f" | Chunks sent to model: {result.context_count}"
+            print(detail)
         if result.name != "MODEL 1: BASELINE LLM":
             print("\nSources:")
             if result.sources:

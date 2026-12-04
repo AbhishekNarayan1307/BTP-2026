@@ -1,5 +1,6 @@
 
 from src.ollama_client import OLLAMA_MODEL, create_chat_completion
+from src.context_budget import select_documents_for_prompt
 
 
 # --------------------------------------------------
@@ -7,13 +8,14 @@ from src.ollama_client import OLLAMA_MODEL, create_chat_completion
 # --------------------------------------------------
 
 MODEL_NAME = OLLAMA_MODEL
+INSUFFICIENT_EVIDENCE = "The provided evidence is insufficient to answer this question."
 
 
 # --------------------------------------------------
 # 2. GENERATE RESPONSE USING OLLAMA
 # --------------------------------------------------
 
-def generate_ollama_response(system_prompt, user_prompt):
+def generate_ollama_response(system_prompt, user_prompt, *, max_tokens=2048):
 
     response = create_chat_completion(
         messages=[
@@ -27,7 +29,7 @@ def generate_ollama_response(system_prompt, user_prompt):
             }
         ],
         temperature=0.2,
-        max_tokens=2048
+        max_tokens=max_tokens
     )
 
     return response.choices[0].message.content
@@ -113,7 +115,25 @@ def answer_question_with_rag(question, collection, top_k=15):
             "answer": (
                 "The provided evidence is insufficient to answer this question."
             ),
-            "sources": []
+            "sources": [],
+            "retrieved_chunk_count": 0,
+            "context_chunk_count": 0,
+        }
+
+    # Keep complete, high-ranked passages inside the local model's prompt budget.
+    retrieved_count = len(retrieved_documents)
+    retrieved_documents = select_documents_for_prompt(
+        question, retrieved_documents, build_rag_prompt
+    )
+    print(f"Passing {len(retrieved_documents)} chunks to Ollama after context budgeting.")
+
+    if not retrieved_documents:
+        return {
+            "question": question,
+            "answer": INSUFFICIENT_EVIDENCE,
+            "sources": [],
+            "retrieved_chunk_count": retrieved_count,
+            "context_chunk_count": 0,
         }
 
     # Display retrieved evidence
@@ -122,7 +142,8 @@ def answer_question_with_rag(question, collection, top_k=15):
         print(f"\n--- Retrieved Chunk {i} ---")
         print(f"Source: {document['source']}")
         print(f"Page: {document['page']}")
-        print(f"Distance: {document['distance']:.4f}")
+        distance = document.get("distance")
+        print(f"Distance: {distance:.4f}" if distance is not None else "Distance: Unknown")
         print(document["text"])
 
     # Build prompt
@@ -139,11 +160,12 @@ the evidence supplied by the user.
 
 Never introduce external knowledge or unsupported assumptions."""
 
-    print("\nGenerating answer using Ollama (llama3.2)...")
+    print(f"\nGenerating answer using Ollama ({MODEL_NAME})...")
 
     answer = generate_ollama_response(
         system_prompt,
-        prompt
+        prompt,
+        max_tokens=1024,
     )
 
     # Prepare source information
@@ -164,7 +186,9 @@ Never introduce external knowledge or unsupported assumptions."""
             document["text"]
             for document in retrieved_documents
         ],
-        "sources": sources
+        "sources": sources,
+        "retrieved_chunk_count": retrieved_count,
+        "context_chunk_count": len(retrieved_documents),
     }
 
 
@@ -188,7 +212,7 @@ Instructions:
 5. If you are uncertain about something, acknowledge it.
 """
 
-    print("\nGenerating answer directly using Ollama (llama3.2)...")
+    print(f"\nGenerating answer directly using Ollama ({MODEL_NAME})...")
     print("No documents will be retrieved from ChromaDB.")
 
     answer = generate_ollama_response(
@@ -199,7 +223,9 @@ Instructions:
     return {
         "question": question,
         "answer": answer,
-        "sources": []
+        "sources": [],
+        "retrieved_chunk_count": 0,
+        "context_chunk_count": 0,
     }
 
 

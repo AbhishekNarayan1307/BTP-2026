@@ -169,6 +169,7 @@ class HybridRetriever:
 
     self._corpus: list[dict[str, Any]] = []
     self._bm25: BM25Okapi | None = None
+    self.last_retrieval_stats: dict[str, int] = {}
     self._rebuild_corpus_and_bm25(
         chunk_size=self.chunk_size, chunk_overlap=self.chunk_overlap
     )
@@ -487,14 +488,20 @@ class HybridRetriever:
         Returns a list of `RetrievedChunk` objects ready for augmentation/generation.
         """
     pool_n = max(top_k, candidate_pool_size)
+    semantic_count = 0
+    bm25_count = 0
 
     if mode == "semantic":
       candidates = self._semantic_search(query, top_n=pool_n, where=where)
+      semantic_count = len(candidates)
     elif mode == "bm25":
       candidates = self._bm25_search(query, top_n=pool_n, where=where)
+      bm25_count = len(candidates)
     elif mode == "hybrid":
       sem_hits = self._semantic_search(query, top_n=pool_n, where=where)
       bm25_hits = self._bm25_search(query, top_n=pool_n, where=where)
+      semantic_count = len(sem_hits)
+      bm25_count = len(bm25_hits)
       candidates = self._reciprocal_rank_fusion(
           sem_hits, bm25_hits, rrf_k=rrf_k
       )
@@ -503,10 +510,19 @@ class HybridRetriever:
           f"Unsupported retrieval mode '{mode}'. Use 'hybrid', 'semantic', or 'bm25'."
       )
 
+    rerank_candidates = candidates[:pool_n]
     if use_reranker and self._reranker is not None:
-      return self.rerank(query, candidates[:pool_n], top_k=top_k)
-
-    return candidates[:top_k]
+      results = self.rerank(query, rerank_candidates, top_k=top_k)
+    else:
+      results = candidates[:top_k]
+    self.last_retrieval_stats = {
+        "semantic_count": semantic_count,
+        "bm25_count": bm25_count,
+        "fused_candidate_count": len(candidates),
+        "rerank_input_count": len(rerank_candidates),
+        "returned_count": len(results),
+    }
+    return results
 
   def retrieve_as_dicts(
       self, query: str, **kwargs: Any

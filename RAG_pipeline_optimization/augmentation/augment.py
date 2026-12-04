@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from src.ollama_client import OLLAMA_MODEL, create_chat_completion
+from src.context_budget import select_documents_for_prompt
 
 INSUFFICIENT_EVIDENCE = "The provided evidence is insufficient to answer this question."
 MODEL_NAME = OLLAMA_MODEL
@@ -50,6 +51,7 @@ def generate_ollama_response(
     *,
     temperature: float = 0.2,
     max_completion_tokens: int = 2048,
+    json_mode: bool = False,
 ) -> str:
     """Call the same local Ollama model used by the other configurations."""
     response = create_chat_completion(
@@ -59,6 +61,7 @@ def generate_ollama_response(
         ],
         temperature=temperature,
         max_tokens=max_completion_tokens,
+        response_format={"type": "json_object"} if json_mode else None,
     )
     content = response.choices[0].message.content
     return content.strip() if content else ""
@@ -126,6 +129,7 @@ Question: {question}"""
             prompt,
             temperature=0.2,
             max_completion_tokens=min(700, max(200, requested * 100)),
+            json_mode=True,
         )
         payload = json.loads(raw)
         if not isinstance(payload, dict):
@@ -364,7 +368,14 @@ def answer_question_with_rag(
 ) -> dict[str, Any]:
     """Run query augmentation, independent retrieval, evidence cleanup, and answer."""
     if not question or not question.strip():
-        return {"question": question, "answer": INSUFFICIENT_EVIDENCE, "sources": []}
+        return {
+            "question": question,
+            "answer": INSUFFICIENT_EVIDENCE,
+            "sources": [],
+            "retrieved_chunk_count": 0,
+            "candidate_chunk_count": 0,
+            "context_chunk_count": 0,
+        }
     retrieval_k = max(1, top_k if top_k is not None else config.retrieval_top_k)
     print("\nPreparing focused retrieval queries...")
     expansions, alternatives = generate_query_variants(
@@ -416,8 +427,17 @@ def answer_question_with_rag(
         processed, question, enabled=config.context_compression
     )
     processed = processed[: max(1, config.final_context_passages)]
+    retrieved_count = len(retrieved)
+    processed = select_documents_for_prompt(question, processed, build_rag_prompt)
     if not processed:
-        return {"question": question, "answer": INSUFFICIENT_EVIDENCE, "sources": []}
+        return {
+            "question": question,
+            "answer": INSUFFICIENT_EVIDENCE,
+            "sources": [],
+            "retrieved_chunk_count": retrieved_count,
+            "candidate_chunk_count": retrieved_count,
+            "context_chunk_count": 0,
+        }
 
     prompt = build_rag_prompt(question, processed)
     system_prompt = (
@@ -426,7 +446,9 @@ def answer_question_with_rag(
         "The question is the original user question. Do not claim unsupported facts."
     )
     try:
-        answer = generator(system_prompt, prompt)
+        answer = generator(
+            system_prompt, prompt, max_completion_tokens=1024
+        )
     except Exception as exc:
         print(f"Answer generation failed ({exc}).")
         answer = INSUFFICIENT_EVIDENCE
@@ -445,7 +467,14 @@ def answer_question_with_rag(
         if document.get("metadata"):
             source["metadata"] = document["metadata"]
         sources.append(source)
-    return {"question": question, "answer": answer or INSUFFICIENT_EVIDENCE, "sources": sources}
+    return {
+        "question": question,
+        "answer": answer or INSUFFICIENT_EVIDENCE,
+        "sources": sources,
+        "retrieved_chunk_count": retrieved_count,
+        "candidate_chunk_count": retrieved_count,
+        "context_chunk_count": len(processed),
+    }
 
 
 def _existing_collection(db_path: Path, collection_name: str, embedding_model: str):

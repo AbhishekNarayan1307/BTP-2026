@@ -8,7 +8,7 @@ from openai import OpenAI
 
 OLLAMA_BASE_URL = "http://localhost:11434/v1"
 OLLAMA_API_KEY = "ollama"  # Ollama's OpenAI-compatible endpoint ignores this value.
-OLLAMA_MODEL = "llama3.2"
+OLLAMA_MODEL = "llama3.2:3b"
 
 _client: OpenAI | None = None
 
@@ -22,7 +22,7 @@ def get_client() -> OpenAI:
 
 
 def validate_ollama() -> None:
-    """Fail early with a useful message if Ollama or llama3.2 is unavailable."""
+    """Fail early with a useful message if Ollama or the configured model is unavailable."""
     from openai import APIConnectionError, APIStatusError
 
     try:
@@ -30,7 +30,7 @@ def validate_ollama() -> None:
     except APIConnectionError as exc:
         raise RuntimeError(
             "Cannot connect to Ollama at http://localhost:11434. Start Ollama "
-            "and confirm it is serving requests, then run `ollama pull llama3.2`."
+            f"and confirm it is serving requests, then run `ollama pull {OLLAMA_MODEL}`."
         ) from exc
     except APIStatusError as exc:
         raise RuntimeError(
@@ -39,15 +39,16 @@ def validate_ollama() -> None:
         ) from exc
 
     available = {model.id for model in models.data}
-    if not any(name == OLLAMA_MODEL or name.startswith(OLLAMA_MODEL + ":") for name in available):
+    if OLLAMA_MODEL not in available:
         raise RuntimeError(
-            "Ollama is running, but model `llama3.2` is not installed. "
-            "Run `ollama pull llama3.2` and try again."
+            f"Ollama is running, but model `{OLLAMA_MODEL}` is not installed. "
+            f"Run `ollama pull {OLLAMA_MODEL}` and try again."
         )
 
 
 def create_chat_completion(*, messages: list[dict[str, Any]], temperature: float = 0.2,
-                           max_tokens: int | None = 2048, stream: bool = False) -> Any:
+                           max_tokens: int | None = 2048, stream: bool = False,
+                           response_format: dict[str, Any] | None = None) -> Any:
     """Create a completion with a friendly error for local-server failures."""
     from openai import APIConnectionError, APIStatusError
 
@@ -61,16 +62,19 @@ def create_chat_completion(*, messages: list[dict[str, Any]], temperature: float
             request["max_tokens"] = max_tokens
         if stream:
             request["stream"] = True
+        if response_format is not None:
+            request["response_format"] = response_format
         return get_client().chat.completions.create(**request)
     except APIConnectionError as exc:
         raise RuntimeError(
             "Cannot connect to Ollama at http://localhost:11434. Start Ollama "
-            "and confirm `ollama list` shows llama3.2."
+            f"and confirm `ollama list` shows {OLLAMA_MODEL}."
         ) from exc
     except APIStatusError as exc:
         detail = getattr(exc, "message", str(exc))
         if exc.status_code == 404 or "model" in str(detail).lower():
             raise RuntimeError(
-                "Ollama could not find model `llama3.2`. Run `ollama pull llama3.2`."
+                f"Ollama could not find model `{OLLAMA_MODEL}`. "
+                f"Run `ollama pull {OLLAMA_MODEL}`."
             ) from exc
         raise RuntimeError(f"Ollama request failed (HTTP {exc.status_code}): {detail}") from exc
