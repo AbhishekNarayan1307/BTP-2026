@@ -11,7 +11,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from langchain_core.prompts import ChatPromptTemplate
-from src.ollama_client import OLLAMA_MODEL, create_chat_completion
+from src.ollama_client import (
+    COMPARISON_ANSWER_MAX_TOKENS, OLLAMA_MODEL, create_chat_completion, generate_full_context,
+)
+from src.evidence_prompt import EVIDENCE_CHECK, format_evidence_text
 from src.context_budget import select_documents_for_prompt
 
 
@@ -30,9 +33,13 @@ def _prompt_messages(prompt, values):
     ]
 
 
-def _generate_with_prompt(prompt, values, *, json_mode=False):
+def _generate_with_prompt(prompt, values, *, json_mode=False, full_context=False):
+    messages = _prompt_messages(prompt, values)
+    if full_context:
+        max_tokens = 1024 if json_mode else COMPARISON_ANSWER_MAX_TOKENS
+        return generate_full_context(messages=messages, max_tokens=max_tokens, json_mode=json_mode)
     response = create_chat_completion(
-        messages=_prompt_messages(prompt, values),
+        messages=messages,
         temperature=0.2,
         max_tokens=1024,
         response_format={"type": "json_object"} if json_mode else None,
@@ -112,7 +119,7 @@ QUESTION:
 
 {question}
 
-Provide your answer using only the retrieved evidence.
+""" + EVIDENCE_CHECK + """
 """
         )
     ]
@@ -303,7 +310,7 @@ Evidence {i}
 Source: {document['source']}
 Page: {document['page']}
 Content:
-{document['text']}
+{format_evidence_text(document['text'])}
 """
         )
 
@@ -468,7 +475,7 @@ def repair_extractive_verification(question, verification_result, context):
     return verification_result
 
 
-def verify_generated_answer(question, context, answer):
+def verify_generated_answer(question, context, answer, *, full_context=False):
 
     verification_input = {
         "question": question,
@@ -477,9 +484,10 @@ def verify_generated_answer(question, context, answer):
         "abstention_response": ABSTENTION_RESPONSE
     }
 
+    context_options = {"full_context": True} if full_context else {}
     try:
         response = _generate_with_prompt(
-            verification_chain, verification_input, json_mode=True
+            verification_chain, verification_input, json_mode=True, **context_options
         )
         result = repair_extractive_verification(
             question,
@@ -488,6 +496,9 @@ def verify_generated_answer(question, context, answer):
             ),
             context,
         )
+        # The comparison uses one verification pass and still abstains on weak support.
+        if full_context:
+            return result
         if not result["evidence_sufficient"] or any(
             claim["status"].upper() != "SUPPORTED"
             for claim in result["claim_verdicts"]
@@ -499,7 +510,7 @@ def verify_generated_answer(question, context, answer):
             }
             reviewed = parse_verification_response(
                 _generate_with_prompt(
-                    VERIFICATION_REVIEW_PROMPT, review_input, json_mode=True
+                    VERIFICATION_REVIEW_PROMPT, review_input, json_mode=True, **context_options
                 )
             )
             reviewed = repair_extractive_verification(
@@ -687,19 +698,16 @@ def answer_question_with_rag(
     question,
     collection,
     top_k=15,
-    stream=False
+    stream=False,
+    *,
+    documents=None,
 ):
+    retrieved_documents = documents
+    if retrieved_documents is None:
+        from data_preprocessing.query import retrieve_documents
 
-    # Import existing retrieval functionality.
-    from data_preprocessing.query import retrieve_documents
-
-    print("\nRetrieving relevant evidence from ChromaDB...")
-
-    retrieved_documents = retrieve_documents(
-        collection,
-        question,
-        top_k=top_k
-    )
+        print("\nRetrieving relevant evidence from ChromaDB...")
+        retrieved_documents = retrieve_documents(collection, question, top_k=top_k)
 
     retrieved_count = len(retrieved_documents)
     print(f"\nRetrieved {retrieved_count} chunks.")
@@ -718,10 +726,11 @@ def answer_question_with_rag(
             "context_chunk_count": 0,
         }
 
-    retrieved_documents = select_documents_for_prompt(
-        question, retrieved_documents, build_rag_prompt
-    )
-    print(f"Passing {len(retrieved_documents)} chunks to Ollama after context budgeting.")
+    if documents is None:
+        retrieved_documents = select_documents_for_prompt(
+            question, retrieved_documents, build_rag_prompt
+        )
+    print(f"Passing {len(retrieved_documents)} chunks to Ollama.")
     if not retrieved_documents:
         return {
             "question": question,
@@ -752,7 +761,8 @@ def answer_question_with_rag(
 
     print(f"\nGenerating answer using Ollama ({MODEL_NAME})...")
 
-    if stream:
+    context_options = {"full_context": True} if documents is not None else {}
+    if stream and documents is None:
 
         print("\nDraft answer:\n")
 
@@ -772,7 +782,7 @@ def answer_question_with_rag(
 
     else:
 
-        generated_answer = _generate_with_prompt(generation_chain, prompt_input)
+        generated_answer = _generate_with_prompt(generation_chain, prompt_input, **context_options)
 
     # --------------------------------------------------
     # CLAIM-LEVEL VERIFICATION
@@ -783,7 +793,8 @@ def answer_question_with_rag(
     verification_result = verify_generated_answer(
         question,
         prompt_input["context"],
-        generated_answer
+        generated_answer,
+        **context_options,
     )
 
     # --------------------------------------------------
@@ -817,6 +828,9 @@ def answer_question_with_rag(
         }
         for document in retrieved_documents
     ]
+
+    if documents is not None:
+        sources = documents
 
     return {
         "question": question,

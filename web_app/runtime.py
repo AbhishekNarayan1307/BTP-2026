@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 import logging
 from pathlib import Path
 import threading
@@ -12,7 +13,7 @@ from run_all_models import (
     MODEL_ADAPTERS,
     DatasetContext,
     get_dataset_context,
-    run_models,
+    iter_model_results,
 )
 
 LOGGER = logging.getLogger("btp.web.runtime")
@@ -175,6 +176,16 @@ class EvaluationRuntime:
         }
 
     def ask(self, domain: str, question: str) -> dict[str, Any]:
+        started = time.perf_counter()
+        results = list(self.iter_answers(self.get_context(domain), question))
+        return {
+            "domain": domain,
+            "question": question,
+            "total_execution_seconds": time.perf_counter() - started,
+            "results": results,
+        }
+
+    def get_context(self, domain: str) -> DatasetContext:
         if self.status != "ready":
             details = "; ".join(
                 f"{component}: {error}"
@@ -185,24 +196,19 @@ class EvaluationRuntime:
         if context is None or not context.available:
             raise RuntimeInitializationError(f"{domain} collection is unavailable")
 
-        LOGGER.info("Starting five-model evaluation for %s", domain)
-        started = time.perf_counter()
+        return context
+
+    def iter_answers(self, context: DatasetContext, question: str) -> Iterator[dict[str, Any]]:
+        LOGGER.info("Starting five-model evaluation for %s", context.label)
         with self.request_lock:
-            results = run_models(question, context)
-        total_seconds = time.perf_counter() - started
-        for result in results:
-            LOGGER.info(
-                "%s finished with status=%s in %.2fs",
-                result.name,
-                result.status,
-                result.elapsed_seconds,
-            )
-        return {
-            "domain": domain,
-            "question": question,
-            "total_execution_seconds": total_seconds,
-            "results": [
-                {
+            for result in iter_model_results(question, context):
+                LOGGER.info(
+                    "%s finished with status=%s in %.2fs",
+                    result.name,
+                    result.status,
+                    result.elapsed_seconds,
+                )
+                yield {
                     "model_name": result.name,
                     "status": result.status,
                     "answer": result.answer,
@@ -216,6 +222,3 @@ class EvaluationRuntime:
                     "verification": result.verification,
                     "error": result.error,
                 }
-                for result in results
-            ],
-        }

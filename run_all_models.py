@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import time
 import sys
@@ -25,6 +26,8 @@ class DatasetContext:
     collection: Any = None
     error: str | None = None
     hybrid_retriever: Any = None
+    shared_documents: list[dict[str, Any]] | None = None
+    candidate_count: int | None = None
 
     @property
     def available(self) -> bool:
@@ -93,61 +96,35 @@ def get_dataset_context(choice: str) -> DatasetContext:
 
 
 def _run_baseline(question: str, _context: DatasetContext) -> dict[str, Any]:
+    from src.ollama_client import COMPARISON_ANSWER_MAX_TOKENS
     from src.rag_pipeline import answer_question_direct
 
-    return answer_question_direct(question)
-
-
-class _CaptureCollection:
-    """Forward collection calls while retaining raw query metadata for citations."""
-
-    def __init__(self, collection: Any):
-        self.collection = collection
-        self.last_query: dict[str, Any] | None = None
-
-    def count(self) -> int:
-        return self.collection.count()
-
-    def query(self, **kwargs: Any) -> dict[str, Any]:
-        self.last_query = self.collection.query(**kwargs)
-        return self.last_query
+    return answer_question_direct(question, max_tokens=COMPARISON_ANSWER_MAX_TOKENS)
 
 
 def _run_normal_rag(question: str, context: DatasetContext) -> dict[str, Any]:
     from src.rag_pipeline import answer_question_with_rag
 
-    captured = _CaptureCollection(context.collection)
-    result = answer_question_with_rag(question, captured, top_k=RETRIEVAL_TOP_K)
-    query_result = captured.last_query or {}
-    metadatas = (query_result.get("metadatas") or [[]])[0] or []
-    ids = (query_result.get("ids") or [[]])[0] or []
-    sources = result.get("sources") or []
-    for index, source in enumerate(sources):
-        metadata = metadatas[index] if index < len(metadatas) else {}
-        metadata = metadata or {}
-        chunk_id = ids[index] if index < len(ids) else "Unknown"
-        source.update(
-            {
-                "source": metadata.get(
-                    "source",
-                    metadata.get("act", metadata.get("paper_title", source.get("source"))),
-                ),
-                "page": metadata.get("page", metadata.get("pages", source.get("page"))),
-                "section": metadata.get("section", "Unknown"),
-                "chunk_index": metadata.get("chunk_index", chunk_id),
-                "text": (query_result.get("documents") or [[]])[0][index]
-                if index < len((query_result.get("documents") or [[]])[0])
-                else "",
-                "metadata": metadata,
-            }
+    return answer_question_with_rag(
+        question, context.collection, documents=context.shared_documents
+    )
+
+
+def _prepare_shared_evidence(question: str, context: DatasetContext) -> DatasetContext:
+    from data_preprocessing.query import retrieve_documents
+
+    documents = retrieve_documents(context.collection, question, top_k=RETRIEVAL_TOP_K)
+    if len(documents) != RETRIEVAL_TOP_K:
+        raise RuntimeError(
+            f"Shared retrieval returned {len(documents)} of the required "
+            f"{RETRIEVAL_TOP_K} chunks."
         )
-    return result
+    return replace(context, shared_documents=documents, candidate_count=len(documents))
 
 
 def _run_retrieval_optimized(question: str, context: DatasetContext) -> dict[str, Any]:
     from RAG_pipeline_optimization.retrieval.retrieve import HybridRetriever
-    from src.rag_pipeline import build_rag_prompt, generate_ollama_response
-    from src.context_budget import select_documents_for_prompt
+    from src.rag_pipeline import answer_question_with_rag
 
     retriever = context.hybrid_retriever
     if retriever is None:
@@ -188,53 +165,9 @@ def _run_retrieval_optimized(question: str, context: DatasetContext) -> dict[str
             }
         )
 
-    if not documents:
-        return {
-            "question": question,
-            "answer": INSUFFICIENT_EVIDENCE,
-            "sources": [],
-            "retrieved_chunk_count": 0,
-            "candidate_chunk_count": getattr(retriever, "last_retrieval_stats", {}).get("rerank_input_count"),
-            "context_chunk_count": 0,
-        }
-
-    retrieved_count = len(documents)
-    documents = select_documents_for_prompt(question, documents, build_rag_prompt)
-    if not documents:
-        return {
-            "question": question,
-            "answer": INSUFFICIENT_EVIDENCE,
-            "sources": [],
-            "retrieved_chunk_count": retrieved_count,
-            "candidate_chunk_count": getattr(retriever, "last_retrieval_stats", {}).get("rerank_input_count"),
-            "context_chunk_count": 0,
-        }
-    prompt = build_rag_prompt(question, documents)
-    system_prompt = """You are a precise, evidence-based question-answering system.
-
-Your responsibility is to answer questions strictly using the evidence supplied by the user.
-Never introduce external knowledge or unsupported assumptions."""
-    answer = generate_ollama_response(system_prompt, prompt, max_tokens=1024)
-    sources = [
-        {
-            "source": doc["source"],
-            "page": doc["page"],
-            "section": doc["section"],
-            "chunk_index": doc["chunk_index"],
-            "distance": doc["distance"],
-                "text": doc["text"],
-            "metadata": doc["metadata"],
-        }
-        for doc in documents
-    ]
-    return {
-        "question": question,
-        "answer": answer,
-        "sources": sources,
-        "retrieved_chunk_count": retrieved_count,
-        "candidate_chunk_count": getattr(retriever, "last_retrieval_stats", {}).get("rerank_input_count"),
-        "context_chunk_count": len(documents),
-    }
+    result = answer_question_with_rag(question, context.collection, documents=documents)
+    result["candidate_chunk_count"] = retriever.last_retrieval_stats.get("rerank_input_count")
+    return result
 
 
 def _run_augmentation(question: str, context: DatasetContext) -> dict[str, Any]:
@@ -253,6 +186,7 @@ def _run_augmentation(question: str, context: DatasetContext) -> dict[str, Any]:
         context.collection,
         top_k=RETRIEVAL_TOP_K,
         generator=tracked_generator,
+        documents=context.shared_documents,
     )
     if generation_errors:
         raise RuntimeError(
@@ -266,7 +200,7 @@ def _run_generation_optimized(question: str, context: DatasetContext) -> dict[st
     from RAG_pipeline_optimization.Generation.generate import answer_question_with_rag
 
     return answer_question_with_rag(
-        question, context.collection, top_k=RETRIEVAL_TOP_K, stream=False
+        question, context.collection, stream=False, documents=context.shared_documents
     )
 
 
@@ -275,7 +209,7 @@ MODEL_ADAPTERS: list[tuple[str, Adapter, bool]] = [
     ("MODEL 2: NORMAL RAG", _run_normal_rag, True),
     ("MODEL 3: RETRIEVAL-OPTIMIZED RAG", _run_retrieval_optimized, True),
     ("MODEL 4: AUGMENTATION-OPTIMIZED RAG", _run_augmentation, True),
-    ("MODEL 5: GENERATION-OPTIMIZED RAG", _run_generation_optimized, True),
+    # ("MODEL 5: GENERATION-OPTIMIZED RAG", _run_generation_optimized, True),
 ]
 
 
@@ -284,6 +218,14 @@ def run_models(
     context: DatasetContext,
     adapters: list[tuple[str, Adapter, bool]] | None = None,
 ) -> list[ModelResult]:
+    return list(iter_model_results(question, context, adapters))
+
+
+def iter_model_results(
+    question: str,
+    context: DatasetContext,
+    adapters: list[tuple[str, Adapter, bool]] | None = None,
+) -> Iterator[ModelResult]:
     """Execute adapters once each, sequentially, isolating failures per model."""
     # The RAG implementations print retrieved source passages. Some contain
     # characters outside the Windows console code page; keep those diagnostic
@@ -293,57 +235,66 @@ def run_models(
             sys.stdout.reconfigure(errors="backslashreplace")
         except (OSError, ValueError):
             pass
-    results = []
-    for name, adapter, needs_dataset in (adapters or MODEL_ADAPTERS):
+    selected_adapters = adapters or MODEL_ADAPTERS
+    shared_context = None
+    retrieval_error = None
+    for name, adapter, needs_dataset in selected_adapters:
         started = time.perf_counter()
         if needs_dataset and not context.available:
-            results.append(
-                ModelResult(
-                    name,
-                    "Unavailable",
-                    time.perf_counter() - started,
-                    error=context.error or "The selected dataset is unavailable.",
-                )
+            yield ModelResult(
+                name,
+                "Unavailable",
+                time.perf_counter() - started,
+                error=context.error or "The selected dataset is unavailable.",
             )
             continue
         try:
-            value = adapter(question, context)
+            uses_shared_evidence = needs_dataset and adapter is not _run_retrieval_optimized
+            if selected_adapters is MODEL_ADAPTERS and uses_shared_evidence and shared_context is None:
+                if retrieval_error is None:
+                    try:
+                        shared_context = _prepare_shared_evidence(question, context)
+                    except Exception as exc:
+                        retrieval_error = exc
+                if retrieval_error is not None:
+                    raise retrieval_error
+                # Shared retrieval is included in the total request time.
+                started = time.perf_counter()
+            model_context = shared_context if uses_shared_evidence and shared_context else context
+            value = adapter(question, model_context)
             answer = value.get("answer")
             if not isinstance(answer, str) or not answer.strip():
                 raise RuntimeError("The model returned an empty answer.")
-            results.append(
-                ModelResult(
-                    name=name,
-                    status="Success",
-                    elapsed_seconds=time.perf_counter() - started,
-                    answer=answer,
-                    sources=value.get("sources") or [],
-                    retrieval_count=value.get(
-                        "retrieved_chunk_count",
-                        len(value.get("sources") or []) if needs_dataset else None,
-                    ),
-                    candidate_count=value.get(
-                        "candidate_chunk_count", value.get("retrieved_chunk_count")
-                    ),
-                    context_count=value.get(
-                        "context_chunk_count",
-                        len(value.get("sources") or []) if needs_dataset else None,
-                    ),
-                    confidence=value.get("confidence"),
-                    abstained=value.get("abstained"),
-                    verification=value.get("verification"),
-                )
+            yield ModelResult(
+                name=name,
+                status="Success",
+                elapsed_seconds=time.perf_counter() - started,
+                answer=answer,
+                sources=value.get("sources") or [],
+                retrieval_count=value.get(
+                    "retrieved_chunk_count",
+                    len(value.get("sources") or []) if needs_dataset else None,
+                ),
+                candidate_count=(
+                    shared_context.candidate_count
+                    if uses_shared_evidence and shared_context
+                    else value.get("candidate_chunk_count", value.get("retrieved_chunk_count"))
+                ),
+                context_count=value.get(
+                    "context_chunk_count",
+                    len(value.get("sources") or []) if needs_dataset else None,
+                ),
+                confidence=value.get("confidence"),
+                abstained=value.get("abstained"),
+                verification=value.get("verification"),
             )
         except Exception as exc:
-            results.append(
-                ModelResult(
-                    name=name,
-                    status="Failed",
-                    elapsed_seconds=time.perf_counter() - started,
-                    error=f"{type(exc).__name__}: {exc}",
-                )
+            yield ModelResult(
+                name=name,
+                status="Failed",
+                elapsed_seconds=time.perf_counter() - started,
+                error=f"{type(exc).__name__}: {exc}",
             )
-    return results
 
 
 def _print_model_result(result: ModelResult) -> None:

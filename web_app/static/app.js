@@ -38,12 +38,15 @@ function setHealth(payload) {
 async function refreshHealth() {
   try {
     const response = await fetch("/api/health");
-    setHealth(await response.json());
+    const payload = await response.json();
+    setHealth(payload);
+    if (payload.runtime_status === "ready") return;
   } catch (error) {
     health.classList.add("failed");
     healthLabel.textContent = "Backend unavailable";
     health.title = error.message;
   }
+  window.setTimeout(refreshHealth, 10000);
 }
 
 function renderSource(source) {
@@ -69,19 +72,24 @@ function renderSource(source) {
   return item;
 }
 
-function renderResult(data, persist = true) {
-  emptyState?.remove();
-  const evaluation = textElement("article", "evaluation");
-  const heading = textElement("div", "evaluation-header");
-  const titleArea = document.createElement("div");
-  titleArea.append(textElement("h2", "", `${data.domain} evaluation`));
-  titleArea.append(textElement("p", "evaluation-meta", data.question));
-  heading.append(titleArea);
-  heading.append(textElement("span", "total-time", `Total: ${Number(data.total_execution_seconds).toFixed(2)} s`));
-  evaluation.append(heading);
+function renderResult(data, persist = true, evaluation = null) {
+  if (!evaluation) {
+    emptyState?.remove();
+    evaluation = textElement("article", "evaluation");
+    const heading = textElement("div", "evaluation-header");
+    const titleArea = document.createElement("div");
+    titleArea.append(textElement("h2", "", `${data.domain} evaluation`));
+    titleArea.append(textElement("p", "evaluation-meta", data.question));
+    heading.append(titleArea, textElement("span", "total-time", ""));
+    evaluation.append(heading, textElement("div", "model-grid", ""));
+    history.prepend(evaluation);
+  }
 
-  const grid = textElement("div", "model-grid");
-  for (const result of data.results || []) {
+  evaluation.querySelector(".total-time").textContent = data.total_execution_seconds == null
+    ? "In progress"
+    : `Total: ${Number(data.total_execution_seconds).toFixed(2)} s`;
+  const grid = evaluation.querySelector(".model-grid");
+  for (const result of (data.results || []).slice(grid.childElementCount)) {
     const card = textElement("section", "model-card");
     card.append(textElement("h3", "", result.model_name));
     if (result.status === "Success") card.append(textElement("p", "model-answer", result.answer));
@@ -123,8 +131,6 @@ function renderResult(data, persist = true) {
     }
     grid.append(card);
   }
-  evaluation.append(grid);
-  history.prepend(evaluation);
   if (persist) {
     try {
       const saved = JSON.parse(sessionStorage.getItem(historyKey) || "[]");
@@ -134,10 +140,12 @@ function renderResult(data, persist = true) {
       console.warn("Could not save this evaluation in session history.", error);
     }
   }
+  return evaluation;
 }
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (submitButton.disabled) return;
   const question = questionInput.value.trim();
   if (!question) {
     questionInput.focus();
@@ -146,22 +154,51 @@ form.addEventListener("submit", async (event) => {
   submitButton.disabled = true;
   clearButton.disabled = true;
   domainSelect.disabled = true;
-  progress.textContent = "Running all five models… this may take a while.";
+  const evaluationData = { domain: domainSelect.value, question, results: [] };
+  let evaluation = null;
+  progress.textContent = "Running model 1 of 5…";
   try {
-    const response = await fetch("/api/ask", {
+    const response = await fetch("/api/ask?stream=true", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ domain: domainSelect.value, question }),
+      body: JSON.stringify({ domain: evaluationData.domain, question }),
     });
-    const payload = await response.json();
     if (!response.ok) {
+      const payload = await response.json();
       const detail = typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail, null, 2);
       throw new Error(detail || `Request failed with status ${response.status}`);
     }
-    renderResult(payload);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        pending += value;
+        const lines = pending.split("\n");
+        pending = lines.pop();
+        for (const line of lines) {
+          const update = JSON.parse(line);
+          if (update.result) {
+            evaluationData.results.push(update.result);
+            evaluation = renderResult(evaluationData, false, evaluation);
+            const finished = evaluationData.results.length;
+            progress.textContent = `${finished} of 5 models finished.`;
+          } else {
+            evaluationData.total_execution_seconds = update.total_execution_seconds;
+          }
+        }
+      }
+    } finally {
+      await reader.cancel();
+    }
+    if (pending || evaluationData.results.length !== 5 || evaluationData.total_execution_seconds == null) {
+      throw new Error("Connection ended before all five models finished.");
+    }
+    renderResult(evaluationData, true, evaluation);
     progress.textContent = "Evaluation complete.";
-    await refreshHealth();
   } catch (error) {
+    if (evaluation) evaluation.querySelector(".total-time").textContent = "Interrupted";
     progress.textContent = `Request failed: ${error.message}`;
   } finally {
     submitButton.disabled = false;
@@ -176,7 +213,6 @@ clearButton.addEventListener("click", () => {
 });
 
 refreshHealth();
-window.setInterval(refreshHealth, 10000);
 try {
   const saved = JSON.parse(sessionStorage.getItem(historyKey) || "[]");
   for (const result of saved) renderResult(result, false);

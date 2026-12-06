@@ -1,5 +1,8 @@
 
-from src.ollama_client import OLLAMA_MODEL, create_chat_completion
+from src.ollama_client import (
+    COMPARISON_ANSWER_MAX_TOKENS, OLLAMA_MODEL, create_chat_completion, generate_full_context,
+)
+from src.evidence_prompt import format_evidence_text
 from src.context_budget import select_documents_for_prompt
 
 
@@ -15,19 +18,16 @@ INSUFFICIENT_EVIDENCE = "The provided evidence is insufficient to answer this qu
 # 2. GENERATE RESPONSE USING OLLAMA
 # --------------------------------------------------
 
-def generate_ollama_response(system_prompt, user_prompt, *, max_tokens=2048):
+def generate_ollama_response(system_prompt, user_prompt, *, max_tokens=2048, full_context=False):
 
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    if full_context:
+        return generate_full_context(messages=messages, max_tokens=max_tokens)
     response = create_chat_completion(
-        messages=[
-            {
-                "role": "system",
-                "content": system_prompt
-            },
-            {
-                "role": "user",
-                "content": user_prompt
-            }
-        ],
+        messages=messages,
         temperature=0.2,
         max_tokens=max_tokens
     )
@@ -50,7 +50,7 @@ def build_rag_prompt(question, retrieved_documents):
 Source: {document['source']}
 Page: {document['page']}
 Content:
-{document['text']}"""
+{format_evidence_text(document['text'])}"""
         )
 
     evidence = "\n\n".join(evidence_parts)
@@ -70,7 +70,7 @@ STRICT RULES:
 5. Never calculate or invent values unless explicitly required
    and supported by the evidence.
 6. Do not invent specimen names, orientation labels, or details.
-7. If the evidence does not explicitly support the answer,
+7. If none of the requested information is supported,
    respond exactly:
    "The provided evidence is insufficient to answer this question."
 8. Give a short, direct answer.
@@ -84,6 +84,12 @@ QUESTION:
 
 {question}
 
+Answer each requested part on its own line:
+- <requested item>: <direct answer> [Evidence N]
+Use the number of the passage supporting that item. Include units for measurements.
+For an unsupported item, write "Insufficient evidence" on its line.
+If no item is supported, use the insufficient-evidence sentence above.
+
 ANSWER:"""
 
     return prompt
@@ -93,39 +99,22 @@ ANSWER:"""
 # 4. RAG MODE - ANSWER USING RETRIEVED DOCUMENTS
 # --------------------------------------------------
 
-def answer_question_with_rag(question, collection, top_k=15):
+def answer_question_with_rag(question, collection, top_k=15, *, documents=None):
 
-    # Import retrieval functionality only when RAG is selected.
-    from data_preprocessing.query import retrieve_documents
+    retrieved_documents = documents
+    if retrieved_documents is None:
+        from data_preprocessing.query import retrieve_documents
 
-    print("\nRetrieving relevant evidence from ChromaDB...")
+        print("\nRetrieving relevant evidence from ChromaDB...")
+        retrieved_documents = retrieve_documents(collection, question, top_k=top_k)
+        print(f"\nRetrieved {len(retrieved_documents)} chunks.")
 
-    retrieved_documents = retrieve_documents(
-        collection,
-        question,
-        top_k=top_k
-    )
-
-    print(f"\nRetrieved {len(retrieved_documents)} chunks.")
-
-    if not retrieved_documents:
-
-        return {
-            "question": question,
-            "answer": (
-                "The provided evidence is insufficient to answer this question."
-            ),
-            "sources": [],
-            "retrieved_chunk_count": 0,
-            "context_chunk_count": 0,
-        }
-
-    # Keep complete, high-ranked passages inside the local model's prompt budget.
     retrieved_count = len(retrieved_documents)
-    retrieved_documents = select_documents_for_prompt(
-        question, retrieved_documents, build_rag_prompt
-    )
-    print(f"Passing {len(retrieved_documents)} chunks to Ollama after context budgeting.")
+    if documents is None:
+        retrieved_documents = select_documents_for_prompt(
+            question, retrieved_documents, build_rag_prompt
+        )
+    print(f"Passing {len(retrieved_documents)} chunks to Ollama.")
 
     if not retrieved_documents:
         return {
@@ -165,7 +154,8 @@ Never introduce external knowledge or unsupported assumptions."""
     answer = generate_ollama_response(
         system_prompt,
         prompt,
-        max_tokens=1024,
+        max_tokens=COMPARISON_ANSWER_MAX_TOKENS if documents is not None else 1024,
+        **({"full_context": True} if documents is not None else {}),
     )
 
     # Prepare source information
@@ -178,6 +168,9 @@ Never introduce external knowledge or unsupported assumptions."""
         }
         for document in retrieved_documents
     ]
+
+    if documents is not None:
+        sources = documents
 
     return {
         "question": question,
@@ -196,7 +189,7 @@ Never introduce external knowledge or unsupported assumptions."""
 # 5. DIRECT MODE - ANSWER WITHOUT RETRIEVED DOCUMENTS
 # --------------------------------------------------
 
-def answer_question_direct(question):
+def answer_question_direct(question, *, max_tokens=2048):
 
     system_prompt = """You are a helpful and knowledgeable AI assistant.
 
@@ -217,7 +210,8 @@ Instructions:
 
     answer = generate_ollama_response(
         system_prompt,
-        question
+        question,
+        max_tokens=max_tokens,
     )
 
     return {
