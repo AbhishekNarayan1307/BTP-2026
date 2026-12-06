@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -50,7 +52,7 @@ async def get_health():
 
 
 @app.post("/api/ask")
-async def ask(payload: AskRequest):
+async def ask(payload: AskRequest, stream: bool = False):
     question = payload.question.strip()
     if not question:
         raise HTTPException(status_code=422, detail="Question must not be empty")
@@ -63,6 +65,21 @@ async def ask(payload: AskRequest):
             },
         )
     try:
+        if stream:
+            context = runtime.get_context(payload.domain)
+
+            async def events():
+                async with request_lock:
+                    started = time.perf_counter()
+                    results = runtime.iter_answers(context, question)
+                    try:
+                        while (result := await run_in_threadpool(next, results, None)) is not None:
+                            yield json.dumps({"result": result}) + "\n"
+                        yield json.dumps({"total_execution_seconds": time.perf_counter() - started}) + "\n"
+                    finally:
+                        results.close()
+
+            return StreamingResponse(events(), media_type="application/x-ndjson")
         async with request_lock:
             return await run_in_threadpool(runtime.ask, payload.domain, question)
     except RuntimeInitializationError as exc:

@@ -97,12 +97,14 @@ The website works locally because the browser and backend can both reach Ollama 
 | # | Configuration | Retrieval and generation |
 |---|---|---|
 | 1 | Baseline | No retrieval; uses the existing general-knowledge prompt. |
-| 2 | Normal RAG | Standard Chroma retrieval and the existing evidence-grounded prompt. |
-| 3 | Retrieval-Optimized RAG | Semantic retrieval plus BM25, reciprocal-rank fusion, and CrossEncoder reranking; uses the Normal RAG prompt. |
-| 4 | Augmentation-Optimized RAG | Query expansion, multi-query, HyDE retrieval, context filtering, deduplication, and compression. |
-| 5 | Generation-Optimized RAG | Standard Chroma retrieval, evidence-grounded generation, claim-level verification, heuristic support score, and abstention. |
+| 2 | Normal RAG | Uses the shared evidence and the existing evidence-grounded prompt. |
+| 3 | Retrieval-Optimized RAG | Independently combines semantic search and BM25, fuses the rankings, and reranks up to 40 candidates with a CrossEncoder. It passes up to 15 ranked passages to the same answer prompt and generation settings as Model 2. |
+| 4 | Augmentation-Optimized RAG | Uses the shared evidence with the augmentation answer prompt and its source labels. |
+| 5 | Generation-Optimized RAG | Uses the shared evidence for answer generation, claim-level verification, heuristic support scoring, and abstention. |
 
-All five configurations use the local `llama3.2:3b` model. Their separate prompts, retrieval methods, response parsing, and evaluation logic are preserved. The runner does not pass reference answers, gold evidence, or annotation labels to any model. Model 5's support score is heuristic, not a calibrated probability.
+All five configurations use local `llama3.2:3b`. Models 2 and 4 share the standard Chroma top 15, as does Model 5 when enabled. Model 3 selects its own evidence independently. Model 1 receives no passages.
+
+Model 4's standalone pipeline still supports query expansion, HyDE, filtering, and compression. The shared-evidence comparison bypasses those steps to preserve the same passages. Model 5's support score is heuristic.
 
 ## Data and ChromaDB
 

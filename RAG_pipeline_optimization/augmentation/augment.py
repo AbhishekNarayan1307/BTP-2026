@@ -18,7 +18,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from src.ollama_client import OLLAMA_MODEL, create_chat_completion
+from src.ollama_client import (
+    COMPARISON_ANSWER_MAX_TOKENS, OLLAMA_MODEL, create_chat_completion, generate_full_context,
+)
+from src.evidence_prompt import EVIDENCE_CHECK, format_evidence_text
 from src.context_budget import select_documents_for_prompt
 
 INSUFFICIENT_EVIDENCE = "The provided evidence is insufficient to answer this question."
@@ -334,7 +337,7 @@ def build_rag_prompt(question: str, retrieved_documents: list[dict[str, Any]]) -
             f"Section: {document.get('section', metadata.get('section', 'Unknown'))}\n"
             f"Chapter: {document.get('chapter', metadata.get('chapter', 'Unknown'))}\n"
             f"Chunk: {document.get('chunk_index', 'Unknown')}\n"
-            f"Content:\n{document.get('text', '')}"
+            f"Content:\n{format_evidence_text(document.get('text', ''))}"
         )
     evidence = "\n\n".join(evidence_parts)
     return f"""Use ONLY the following retrieved evidence to answer the user's question.
@@ -355,6 +358,8 @@ ORIGINAL QUESTION:
 
 {question}
 
+{EVIDENCE_CHECK}
+
 ANSWER:"""
 
 
@@ -365,8 +370,9 @@ def answer_question_with_rag(
     *,
     config: AugmentationConfig = DEFAULT_CONFIG,
     generator=generate_ollama_response,
+    documents: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Run query augmentation, independent retrieval, evidence cleanup, and answer."""
+    """Answer with supplied evidence or retrieve and process it independently."""
     if not question or not question.strip():
         return {
             "question": question,
@@ -376,59 +382,63 @@ def answer_question_with_rag(
             "candidate_chunk_count": 0,
             "context_chunk_count": 0,
         }
-    retrieval_k = max(1, top_k if top_k is not None else config.retrieval_top_k)
-    print("\nPreparing focused retrieval queries...")
-    expansions, alternatives = generate_query_variants(
-        question,
-        expansion_count=config.generated_query_count,
-        multi_query_count=config.generated_query_count,
-        query_expansion=config.query_expansion,
-        multi_query=config.multi_query,
-        generator=generator,
-    )
-    queries: list[str] = [question]
-    if config.query_expansion:
-        queries.extend(expansions)
-    if config.multi_query:
-        queries.extend(alternatives)
-    unique_queries: list[str] = []
-    seen_queries: set[str] = set()
-    for query in queries:
-        key = _normalize(query)
-        if key and key not in seen_queries:
-            seen_queries.add(key)
-            unique_queries.append(query)
+    if documents is not None:
+        processed = documents
+        retrieved_count = len(documents)
+    else:
+        retrieval_k = max(1, top_k if top_k is not None else config.retrieval_top_k)
+        print("\nPreparing focused retrieval queries...")
+        expansions, alternatives = generate_query_variants(
+            question,
+            expansion_count=config.generated_query_count,
+            multi_query_count=config.generated_query_count,
+            query_expansion=config.query_expansion,
+            multi_query=config.multi_query,
+            generator=generator,
+        )
+        queries: list[str] = [question]
+        if config.query_expansion:
+            queries.extend(expansions)
+        if config.multi_query:
+            queries.extend(alternatives)
+        unique_queries: list[str] = []
+        seen_queries: set[str] = set()
+        for query in queries:
+            key = _normalize(query)
+            if key and key not in seen_queries:
+                seen_queries.add(key)
+                unique_queries.append(query)
 
-    retrieved: list[dict[str, Any]] = []
-    for query in unique_queries:
-        try:
-            retrieved.extend(retrieve_documents(collection, query, retrieval_k))
-        except Exception as exc:
-            print(f"Retrieval failed for one query; continuing ({exc}).")
-
-    # HyDE is a separate retrieval query. Its generated text is deliberately not
-    # added to `retrieved`; only the real Chroma results are retained.
-    if config.hyde:
-        hypothetical = generate_hypothetical_document(question, generator=generator)
-        if hypothetical:
+        retrieved: list[dict[str, Any]] = []
+        for query in unique_queries:
             try:
-                retrieved.extend(retrieve_documents(collection, hypothetical, retrieval_k))
+                retrieved.extend(retrieve_documents(collection, query, retrieval_k))
             except Exception as exc:
-                print(f"HyDE retrieval failed; continuing with question results ({exc}).")
+                print(f"Retrieval failed for one query; continuing ({exc}).")
 
-    print(f"Retrieved {len(retrieved)} passages before filtering and deduplication.")
-    processed = filter_deduplicate_reorder(
-        retrieved,
-        question,
-        enabled=config.context_filtering,
-        max_distance=config.max_distance,
-    )
-    processed = compress_context(
-        processed, question, enabled=config.context_compression
-    )
-    processed = processed[: max(1, config.final_context_passages)]
-    retrieved_count = len(retrieved)
-    processed = select_documents_for_prompt(question, processed, build_rag_prompt)
+        # HyDE is a separate retrieval query. Its generated text is deliberately not
+        # added to `retrieved`; only the real Chroma results are retained.
+        if config.hyde:
+            hypothetical = generate_hypothetical_document(question, generator=generator)
+            if hypothetical:
+                try:
+                    retrieved.extend(retrieve_documents(collection, hypothetical, retrieval_k))
+                except Exception as exc:
+                    print(f"HyDE retrieval failed; continuing with question results ({exc}).")
+
+        print(f"Retrieved {len(retrieved)} passages before filtering and deduplication.")
+        processed = filter_deduplicate_reorder(
+            retrieved,
+            question,
+            enabled=config.context_filtering,
+            max_distance=config.max_distance,
+        )
+        processed = compress_context(
+            processed, question, enabled=config.context_compression
+        )
+        processed = processed[: max(1, config.final_context_passages)]
+        retrieved_count = len(retrieved)
+        processed = select_documents_for_prompt(question, processed, build_rag_prompt)
     if not processed:
         return {
             "question": question,
@@ -446,10 +456,19 @@ def answer_question_with_rag(
         "The question is the original user question. Do not claim unsupported facts."
     )
     try:
-        answer = generator(
-            system_prompt, prompt, max_completion_tokens=1024
-        )
+        if documents is not None:
+            answer = generate_full_context(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                ],
+                max_tokens=COMPARISON_ANSWER_MAX_TOKENS,
+            )
+        else:
+            answer = generator(system_prompt, prompt, max_completion_tokens=1024)
     except Exception as exc:
+        if documents is not None:
+            raise
         print(f"Answer generation failed ({exc}).")
         answer = INSUFFICIENT_EVIDENCE
 
@@ -467,6 +486,9 @@ def answer_question_with_rag(
         if document.get("metadata"):
             source["metadata"] = document["metadata"]
         sources.append(source)
+    if documents is not None:
+        sources = documents
+
     return {
         "question": question,
         "answer": answer or INSUFFICIENT_EVIDENCE,

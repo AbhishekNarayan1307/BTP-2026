@@ -10,6 +10,7 @@ langchain-core
 # ==========================================
 langchain-openai
 openai
+httpx
 
 # ==========================================
 # ANTHROPIC INTEGRATION
